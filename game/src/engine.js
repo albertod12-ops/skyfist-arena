@@ -23,7 +23,7 @@ import {
 } from './input.js';
 import { createAiController, feedAiIntoInput } from './ai-opponent.js';
 import { STAGES, getStageById, drawStage } from './stages.js';
-import { drawFighter, drawProjectile, drawHitSpark, drawSuperFlashOverlay, drawTrainingOverlay } from './renderer.js';
+import { drawFighter, drawBust, drawProjectile, drawHitSpark, drawSuperFlashOverlay, drawTrainingOverlay } from './renderer.js';
 import { drawHud, drawCenterBanner } from './hud.js';
 import {
   createAudioEngine, ensureAudioContext, toggleAudioMute, startBackgroundMusic,
@@ -65,6 +65,7 @@ export function createEngine(canvas) {
     projectiles: [],
     pendingProjectiles: [],
     superFlash: 0,
+    superAttacker: null,
     slowmoLeft: 0,
     winner: null,
     training: false,
@@ -93,7 +94,7 @@ function handleCombatEvents(engine, events) {
     const midY = ev.defender.y - 90;
     if (ev.type === 'hit') {
       spawnSparks(engine, midX, midY, ev.moveKey === 'super' ? '#ffe45e' : '#ffd23f', ev.moveKey === 'super' ? 14 : 8);
-      if (ev.moveKey === 'super') { engine.superFlash = 10; playSuperFlash(engine.audio); }
+      if (ev.moveKey === 'super') { engine.superFlash = 10; engine.superAttacker = ev.attacker; playSuperFlash(engine.audio); }
       else if (ev.moveKey === 'heavy') playHeavyHit(engine.audio);
       else playLightHit(engine.audio);
       if (ev.counter) showCallout(engine, 'COUNTER!', '', '#ff5d3a', 40);
@@ -133,6 +134,7 @@ function startFight(engine) {
   engine.callout = null;
   engine.winner = null;
   engine.superFlash = 0;
+  engine.superAttacker = null;
   engine.slowmoLeft = 0;
   if (engine.mode === 'ONE_PLAYER_CPU') engine.ai = createAiController(engine.difficulty);
   else engine.ai = null;
@@ -249,6 +251,7 @@ function updateOneFighter(engine, fighter, opponent, playerIndex) {
       } else if (action === 'super' && fighter.meter >= 100) {
         startMove(fighter, 'super');
         engine.superFlash = 8;
+        engine.superAttacker = fighter;
         playSuperFlash(engine.audio);
       } else if (action !== 'super') {
         startMove(fighter, action);
@@ -446,12 +449,24 @@ function updateTitle(engine) {
 }
 
 function updateVictory(engine) {
-  if (wasKeyPressed(engine.input, 'KeyR') || wasKeyPressed(engine.input, 'Enter') || engine.input.mouse.clicked) {
+  if (wasKeyPressed(engine.input, 'KeyC')) {
     playSelectConfirm(engine.audio);
     engine.screen = 'select';
     engine.selectStep = 'fighters';
     engine.selectP1Locked = false;
     engine.selectP2Locked = false;
+  } else if (wasKeyPressed(engine.input, 'KeyS')) {
+    playSelectConfirm(engine.audio);
+    engine.screen = 'select';
+    engine.selectStep = 'stage';
+    engine.selectP1Locked = true;
+    engine.selectP2Locked = true;
+  } else if (wasKeyPressed(engine.input, 'Escape')) {
+    playSelectConfirm(engine.audio);
+    engine.screen = 'title';
+  } else if (wasKeyPressed(engine.input, 'KeyR') || wasKeyPressed(engine.input, 'Enter') || engine.input.mouse.clicked) {
+    playSelectConfirm(engine.audio);
+    startFight(engine);
   }
 }
 
@@ -498,7 +513,7 @@ export function applyScenePreset(engine, scene) {
     engine.p1.state = 'attack'; engine.p1.currentMove = 'heavy'; engine.p1.movePhase = 'active'; engine.p1.moveFrame = 12;
     engine.p2.state = 'hitstun'; engine.p2.hitstunLeft = 12;
     engine.timer = 73;
-    showCallout(engine, 'COUNTER!', '5 HIT COMBO', '#ffe45e', 90);
+    showCallout(engine, 'COUNTER!', '', '#ffe45e', 90);
     spawnSparks(engine, 640, 505, '#ffd23f', 16);
     engine.projectiles = [];
   } else if (scene === 'super') {
@@ -511,7 +526,8 @@ export function applyScenePreset(engine, scene) {
     engine.p1.state = 'blockstun'; engine.p1.blockstunLeft = 14;
     engine.timer = 58;
     engine.superFlash = 4;
-    showCallout(engine, 'TEMPEST WALL!', 'SUPER ART', '#7ef0ff', 90);
+    engine.superAttacker = engine.p2;
+    // No centre callout here: the cut-in banner carries the super name.
     spawnSparks(engine, 620, 470, '#7ef0ff', 14);
     engine.projectiles = [{ x: 640, y: 500, dir: -1, speed: 0, color: '#7ef0ff', owner: engine.p2, move: engine.p2.def.moves.super, hasHit: false }];
   } else if (scene === 'victory') {
@@ -519,7 +535,11 @@ export function applyScenePreset(engine, scene) {
     engine.p1.displayHealth = 46; engine.p2.displayHealth = 0;
     engine.p1.roundsWon = 2; engine.p2.roundsWon = 1;
     engine.p1.state = 'win'; engine.p2.state = 'ko';
-    engine.p1.stats.maxCombo = 7; engine.p1.stats.parries = 3; engine.p1.stats.damageDealt = 148;
+    engine.p1.x = 420; engine.p2.x = 860;
+    engine.p1.stats.maxCombo = 7; engine.p1.stats.parries = 3;
+    // Match totals for a 2–1 win: the winner dealt about two full health
+    // bars plus chip; the loser took one round, so ~one bar plus chip.
+    engine.p1.stats.damageDealt = 252; engine.p2.stats.damageDealt = 187;
     engine.timer = 41;
     engine.screen = 'victory';
     engine.winner = 'player1';
@@ -574,63 +594,102 @@ function drawSelectScreen(engine) {
   ctx.strokeStyle = 'rgba(0,0,0,0.6)';
   ctx.lineWidth = 8;
   const heading = engine.selectStep === 'fighters' ? 'CHOOSE YOUR FIGHTER' : 'CHOOSE YOUR STAGE';
-  ctx.strokeText(heading, VIEW_WIDTH / 2, 110);
-  ctx.fillText(heading, VIEW_WIDTH / 2, 110);
+  ctx.strokeText(heading, VIEW_WIDTH / 2, 100);
+  ctx.fillText(heading, VIEW_WIDTH / 2, 100);
   ctx.font = 'bold 20px Arial, sans-serif';
   ctx.fillStyle = '#ffe45e';
-  ctx.fillText(engine.mode === 'TWO_PLAYER_LOCAL' ? '2P LOCAL  ·  P1 picks first, then P2' : engine.mode === 'ONE_PLAYER_CPU' ? '1P VS CPU  ·  ' + engine.difficulty : 'TRAINING  ·  P2 is a dummy — hitboxes on', VIEW_WIDTH / 2, 148);
+  ctx.fillText(engine.mode === 'TWO_PLAYER_LOCAL' ? '2P LOCAL  ·  P1 picks first, then P2' : engine.mode === 'ONE_PLAYER_CPU' ? '1P VS CPU  ·  ' + engine.difficulty : 'TRAINING  ·  P2 is a dummy — hitboxes on', VIEW_WIDTH / 2, 126);
 
   if (engine.selectStep === 'fighters') {
+    // Mode tabs: the current mode is lit, the others are dim.
+    const modes = [
+      { label: '2P LOCAL', mode: 'TWO_PLAYER_LOCAL' },
+      { label: '1P VS CPU', mode: 'ONE_PLAYER_CPU' },
+      { label: 'TRAINING', mode: 'TRAINING' },
+    ];
+    modes.forEach((m, i) => {
+      const tx = 490 + i * 100;
+      const active = engine.mode === m.mode;
+      ctx.fillStyle = active ? '#ffe45e' : 'rgba(8,8,20,0.72)';
+      ctx.beginPath();
+      ctx.roundRect(tx - 46, 134, 92, 28, 8);
+      ctx.fill();
+      ctx.strokeStyle = active ? '#ffe45e' : 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.font = 'bold 15px Arial, sans-serif';
+      ctx.fillStyle = active ? '#1a1a1a' : '#ffffff';
+      ctx.fillText(m.label, tx, 154);
+    });
     FIGHTERS.forEach((f, i) => {
       const cx = 190 + i * 240;
       const isP1 = engine.selectP1 === i;
       const isP2 = engine.selectP2 === i;
-      ctx.fillStyle = isP1 || isP2 ? 'rgba(255,228,94,0.28)' : 'rgba(8,8,20,0.72)';
-      ctx.fillRect(cx - 100, 200, 200, 240);
+      ctx.fillStyle = isP1 || isP2 ? 'rgba(255,228,94,0.30)' : 'rgba(8,8,20,0.78)';
+      ctx.fillRect(cx - 100, 182, 200, 278);
       ctx.strokeStyle = isP1 ? '#19d3c5' : isP2 ? '#ff5d3a' : 'rgba(255,255,255,0.5)';
       ctx.lineWidth = isP1 || isP2 ? 5 : 2;
-      ctx.strokeRect(cx - 100, 200, 200, 240);
-      // Big colour portrait block: the fighter's gi, accent and scarf.
-      ctx.fillStyle = f.colors.gi;
-      ctx.beginPath();
-      ctx.arc(cx, 290, 52, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = f.colors.skin;
-      ctx.beginPath();
-      ctx.arc(cx, 282, 30, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = f.colors.hair;
-      ctx.beginPath();
-      ctx.arc(cx - 3, 272, 29, Math.PI, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = f.colors.accent;
-      ctx.fillRect(cx - 30, 274, 60, 8);
-      ctx.strokeStyle = f.scarf;
-      ctx.lineWidth = 9;
-      ctx.beginPath();
-      ctx.moveTo(cx - 20, 316);
-      ctx.quadraticCurveTo(cx - 60, 330, cx - 78, 312);
-      ctx.stroke();
+      ctx.strokeRect(cx - 100, 182, 200, 278);
+      if (isP1) { ctx.font = 'bold 19px Arial, sans-serif'; ctx.fillStyle = '#19d3c5'; ctx.textAlign = 'left'; ctx.fillText('◀ P1' + (engine.selectP1Locked ? ' LOCKED' : ''), cx - 90, 208); ctx.textAlign = 'center'; }
+      if (isP2) { ctx.font = 'bold 19px Arial, sans-serif'; ctx.fillStyle = '#ff5d3a'; ctx.textAlign = 'right'; ctx.fillText('P2 ▶' + (engine.selectP2Locked ? ' LOCKED' : ''), cx + 90, 208); ctx.textAlign = 'center'; }
+      // Unique vector bust portrait per fighter.
+      drawBust(ctx, f, cx, 258, 42);
       ctx.font = 'bold 30px Arial, sans-serif';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(f.name, cx, 378);
+      ctx.fillText(f.name, cx, 392);
       ctx.font = 'bold 16px Arial, sans-serif';
       ctx.fillStyle = '#ffe45e';
-      ctx.fillText(f.title + ' · ' + f.archetype, cx, 402);
-      ctx.font = '15px Arial, sans-serif';
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.fillText('HP ' + f.stats.maxHealth + '  ·  Walk ' + f.stats.walkSpeed, cx, 424);
-      if (isP1) { ctx.font = 'bold 20px Arial, sans-serif'; ctx.fillStyle = '#19d3c5'; ctx.fillText('◀ P1' + (engine.selectP1Locked ? ' LOCKED' : ''), cx, 190); }
-      if (isP2) { ctx.font = 'bold 20px Arial, sans-serif'; ctx.fillStyle = '#ff5d3a'; ctx.fillText('P2 ▶' + (engine.selectP2Locked ? ' LOCKED' : ''), cx, 462); }
+      ctx.fillText(f.title + ' · ' + f.archetype, cx, 414);
+      // Visual stat bars: Power / Speed / Range.
+      const bars = [
+        { label: 'POW', v: f.moves.heavy.damage / 20 },
+        { label: 'SPD', v: f.stats.walkSpeed / 5.2 },
+        { label: 'RNG', v: Math.min(f.moves.special.range, 150) / 150 },
+      ];
+      bars.forEach((b, bi) => {
+        const by = 424 + bi * 13;
+        ctx.font = 'bold 11px Arial, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillText(b.label, cx - 82, by + 8);
+        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.fillRect(cx - 48, by, 128, 8);
+        // REX's accent is dark navy — unreadable on a dark card, so his
+        // bars use his bright yellow gi instead.
+        ctx.fillStyle = f.id === 'rex' ? f.colors.gi : f.colors.accent;
+        ctx.fillRect(cx - 48, by, Math.max(8, 128 * b.v), 8);
+        ctx.textAlign = 'center';
+      });
     });
     ctx.font = 'bold 18px Arial, sans-serif';
     ctx.fillStyle = '#ffffff';
-    ctx.fillText('P1: A/D choose · F lock in      P2: ←/→ choose · J lock in      Click a card to pick', VIEW_WIDTH / 2, 500);
+    ctx.fillText('P1: A/D choose · F lock in      P2: ←/→ choose · J lock in      Click a card to pick', VIEW_WIDTH / 2, 486);
     ctx.font = '15px Arial, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     const f1 = FIGHTERS[engine.selectP1];
-    ctx.fillText('P1 ' + f1.name + ': ' + f1.moves.light.name + ' / ' + f1.moves.heavy.name + ' / ' + f1.moves.special.name + ' / ' + f1.moves.super.name, VIEW_WIDTH / 2, 530);
-    ctx.fillText('Modes: 2P LOCAL · 1P VS CPU · TRAINING — pick on the title screen with keys 1 / 2 / 3', VIEW_WIDTH / 2, 560);
+    ctx.fillText('P1 ' + f1.name + ': ' + f1.moves.light.name + ' / ' + f1.moves.heavy.name + ' / ' + f1.moves.special.name + ' / ' + f1.moves.super.name, VIEW_WIDTH / 2, 510);
+    // Stage preview strip: all four stages, current one lit.
+    STAGES.forEach((s, i) => {
+      const sx = 190 + i * 240;
+      const selected = engine.stageIndex === i;
+      const g = ctx.createLinearGradient(sx - 100, 534, sx + 100, 596);
+      g.addColorStop(0, s.skyTop);
+      g.addColorStop(1, s.skyBottom);
+      ctx.fillStyle = g;
+      ctx.fillRect(sx - 100, 534, 200, 62);
+      ctx.fillStyle = s.floorTop;
+      ctx.fillRect(sx - 100, 580, 200, 16);
+      ctx.strokeStyle = selected ? '#ffe45e' : 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = selected ? 4 : 2;
+      ctx.strokeRect(sx - 100, 534, 200, 62);
+      ctx.font = 'bold 12px Arial, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+      ctx.lineWidth = 4;
+      ctx.strokeText(s.name, sx, 570);
+      ctx.fillText(s.name, sx, 570);
+      if (selected) { ctx.font = 'bold 14px Arial, sans-serif'; ctx.fillStyle = '#ffe45e'; ctx.fillText('★ STAGE', sx, 616); }
+    });
   } else {
     STAGES.forEach((s, i) => {
       const cx = 190 + i * 240;
@@ -667,10 +726,12 @@ function drawSelectScreen(engine) {
 function drawVictoryScreen(engine) {
   const ctx = engine.ctx;
   drawStage(ctx, engine.stage, engine.frame);
-  ctx.fillStyle = 'rgba(8,8,20,0.55)';
+  ctx.fillStyle = 'rgba(8,8,20,0.35)';
   ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
   const winner = engine.winner === 'player1' ? engine.p1 : engine.p2;
   const loser = engine.winner === 'player1' ? engine.p2 : engine.p1;
+  // Both fighters stay on screen: winner in a victory pose, loser down.
+  for (const f of [winner, loser]) drawFighter(ctx, f, engine.frame);
   ctx.textAlign = 'center';
   ctx.font = 'bold 76px Arial, sans-serif';
   ctx.strokeStyle = 'rgba(0,0,0,0.7)';
@@ -685,32 +746,34 @@ function drawVictoryScreen(engine) {
   ctx.font = 'bold 22px Arial, sans-serif';
   ctx.fillStyle = '#ffffff';
   ctx.fillText('Best of 3 · ' + winner.roundsWon + ' – ' + loser.roundsWon + '  ·  ' + engine.stage.name, VIEW_WIDTH / 2, 300);
-  // Stats panel.
-  ctx.fillStyle = 'rgba(8,8,20,0.78)';
-  ctx.fillRect(390, 330, 500, 190);
+  // Best-of-3 round pips under the score line.
+  for (let i = 0; i < 2; i++) {
+    ctx.beginPath();
+    ctx.arc(VIEW_WIDTH / 2 - 22 + i * 44, 324, 9, 0, Math.PI * 2);
+    ctx.fillStyle = i < winner.roundsWon ? '#ffe45e' : 'rgba(255,255,255,0.25)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  // Stats strip along the bottom, clear of both fighters.
+  ctx.fillStyle = 'rgba(8,8,20,0.82)';
+  ctx.fillRect(240, 610, 800, 90);
   ctx.strokeStyle = '#ffe45e';
   ctx.lineWidth = 3;
-  ctx.strokeRect(390, 330, 500, 190);
-  ctx.font = 'bold 24px Arial, sans-serif';
+  ctx.strokeRect(240, 610, 800, 90);
+  ctx.font = 'bold 20px Arial, sans-serif';
   ctx.fillStyle = '#ffe45e';
-  ctx.fillText('MATCH STATS', VIEW_WIDTH / 2, 366);
-  ctx.font = 'bold 21px Arial, sans-serif';
-  ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'left';
-  ctx.fillText('Max Combo', 430, 404);
-  ctx.fillText('Parries', 430, 438);
-  ctx.fillText('Damage Dealt', 430, 472);
+  ctx.fillText('MATCH STATS', 268, 642);
+  ctx.font = 'bold 18px Arial, sans-serif';
+  ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'right';
-  ctx.fillText(String(Math.max(winner.stats.maxCombo, 1)), 850, 404);
-  ctx.fillText(String(winner.stats.parries), 850, 438);
-  ctx.fillText(String(winner.stats.damageDealt), 850, 472);
+  ctx.fillText('Max Combo ' + Math.max(winner.stats.maxCombo, 1) + '   ·   Parries ' + winner.stats.parries + '   ·   Damage ' + winner.stats.damageDealt, 1012, 642);
   ctx.textAlign = 'center';
-  ctx.font = 'bold 26px Arial, sans-serif';
+  ctx.font = 'bold 19px Arial, sans-serif';
   ctx.fillStyle = '#ffe45e';
-  ctx.fillText('PRESS R FOR REMATCH', VIEW_WIDTH / 2, 580);
-  ctx.font = '18px Arial, sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillText('R or Enter = rematch  ·  same fighters, fresh rounds', VIEW_WIDTH / 2, 612);
+  ctx.fillText('R  REMATCH      C  CHANGE FIGHTER      S  CHANGE STAGE      ESC  MENU', VIEW_WIDTH / 2, 678);
 }
 
 export function renderEngine(engine) {
@@ -726,7 +789,7 @@ export function renderEngine(engine) {
   const ordered = [engine.p1, engine.p2].sort((a, b) => a.y - b.y);
   for (const f of ordered) drawFighter(ctx, f, engine.frame);
   for (const spark of engine.sparks) drawHitSpark(ctx, spark);
-  if (engine.superFlash > 0) drawSuperFlashOverlay(ctx, engine.frame, engine.superFlash / 10);
+  if (engine.superFlash > 0) drawSuperFlashOverlay(ctx, engine.frame, engine.superFlash / 10, engine.superAttacker);
   drawHud(ctx, { p1: engine.p1, p2: engine.p2, timer: Math.max(0, engine.timer), callout: engine.callout, frame: engine.frame });
   if (engine.fightPhase === 'intro' && engine.phaseFrame < 60) {
     drawCenterBanner(ctx, 'ROUND ' + engine.roundNumber, engine.stage.name, '#ffffff');

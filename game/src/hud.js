@@ -6,6 +6,7 @@
 // enough to read when the screenshot is shrunk to a thumbnail.
 
 import { VIEW_WIDTH, MAX_METER } from './config.js';
+import { drawBust } from './renderer.js';
 
 function drawSlantedBar(ctx, x, y, w, h, ratio, trailRatio, fill, flip) {
   const slant = 14;
@@ -86,9 +87,25 @@ function drawSuperMeter(ctx, x, y, w, meter, flip, label) {
   ctx.fillText(full ? 'SUPER READY — press R / U' : label, flip ? x + w : x, y + 32);
 }
 
+// Clean circular mini-portrait: bust clipped to a dark disc and ringed in
+// the player's accent colour, so shoulders never hit the pips or SUPER label.
+function drawHudPortrait(ctx, def, px, accent) {
+  ctx.save();
+  ctx.beginPath(); ctx.arc(px, 68, 34, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = '#0c0c22'; ctx.fillRect(px - 34, 34, 68, 68);
+  drawBust(ctx, def, px, 64, 20);
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(px, 68, 34, 0, Math.PI * 2);
+  ctx.strokeStyle = accent; ctx.lineWidth = 3; ctx.stroke();
+}
+
 export function drawHud(ctx, state) {
   const { p1, p2, timer, callout, frame } = state;
   ctx.textBaseline = 'alphabetic';
+
+  // Mini-portraits at the outer ends of the health bars.
+  drawHudPortrait(ctx, p1.def, 50, p1.def.colors.accent);
+  drawHudPortrait(ctx, p2.def, VIEW_WIDTH - 50, p2.def.colors.accent);
 
   // Fighter names.
   ctx.font = 'bold 26px Arial, sans-serif';
@@ -96,18 +113,18 @@ export function drawHud(ctx, state) {
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = 'rgba(0,0,0,0.6)';
   ctx.shadowBlur = 6;
-  ctx.fillText('P1 · ' + p1.def.name, 48, 44);
+  ctx.fillText('P1 · ' + p1.def.name, 96, 44);
   ctx.textAlign = 'right';
-  ctx.fillText(p2.def.name + ' · P2', VIEW_WIDTH - 48, 44);
+  ctx.fillText(p2.def.name + ' · P2', VIEW_WIDTH - 96, 44);
   ctx.shadowBlur = 0;
 
   // Health bars with damage trails.
-  drawSlantedBar(ctx, 48, 56, 500, 26, p1.health / p1.maxHealth, p1.displayHealth / p1.maxHealth, '#19d3c5', false);
-  drawSlantedBar(ctx, VIEW_WIDTH - 548, 56, 500, 26, p2.health / p2.maxHealth, p2.displayHealth / p2.maxHealth, '#ff5d3a', true);
+  drawSlantedBar(ctx, 96, 56, 452, 26, p1.health / p1.maxHealth, p1.displayHealth / p1.maxHealth, '#19d3c5', false);
+  drawSlantedBar(ctx, VIEW_WIDTH - 548, 56, 452, 26, p2.health / p2.maxHealth, p2.displayHealth / p2.maxHealth, '#ff5d3a', true);
 
   // Round pips.
-  drawRoundPips(ctx, 48, 100, p1.roundsWon, 2);
-  drawRoundPips(ctx, VIEW_WIDTH - 92, 100, p2.roundsWon, 2);
+  drawRoundPips(ctx, 96, 100, p1.roundsWon, 2);
+  drawRoundPips(ctx, VIEW_WIDTH - 140, 100, p2.roundsWon, 2);
 
   // Timer in the middle.
   ctx.font = 'bold 44px Arial, sans-serif';
@@ -119,33 +136,33 @@ export function drawHud(ctx, state) {
   ctx.fillText(String(timer), VIEW_WIDTH / 2, 92);
 
   // Super meters.
-  drawSuperMeter(ctx, 48, 112, 300, p1.meter, false, 'SUPER');
-  drawSuperMeter(ctx, VIEW_WIDTH - 348, 112, 300, p2.meter, true, 'SUPER');
+  drawSuperMeter(ctx, 96, 112, 300, p1.meter, false, 'SUPER');
+  drawSuperMeter(ctx, VIEW_WIDTH - 396, 112, 300, p2.meter, true, 'SUPER');
 
-  // Combo counters on the fighter's side.
+  // Combo counter: ONE big italic block on the attacker's side.
   if (p1.comboCount >= 2) {
     ctx.textAlign = 'left';
-    ctx.font = 'bold 40px Arial, sans-serif';
+    ctx.font = 'italic bold 44px Arial, sans-serif';
     ctx.fillStyle = '#ffe45e';
-    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-    ctx.lineWidth = 6;
-    ctx.strokeText(p1.comboCount + ' HITS', 56, 210);
-    ctx.fillText(p1.comboCount + ' HITS', 56, 210);
-    ctx.font = 'bold 18px Arial, sans-serif';
+    ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+    ctx.lineWidth = 7;
+    ctx.strokeText(p1.comboCount + ' HITS', 56, 182);
+    ctx.fillText(p1.comboCount + ' HITS', 56, 182);
+    ctx.font = 'italic bold 19px Arial, sans-serif';
     ctx.fillStyle = '#ffffff';
-    ctx.fillText('COMBO', 58, 234);
+    ctx.fillText('COMBO', 58, 206);
   }
   if (p2.comboCount >= 2) {
     ctx.textAlign = 'right';
-    ctx.font = 'bold 40px Arial, sans-serif';
+    ctx.font = 'italic bold 44px Arial, sans-serif';
     ctx.fillStyle = '#ffe45e';
-    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-    ctx.lineWidth = 6;
-    ctx.strokeText(p2.comboCount + ' HITS', VIEW_WIDTH - 56, 210);
-    ctx.fillText(p2.comboCount + ' HITS', VIEW_WIDTH - 56, 210);
-    ctx.font = 'bold 18px Arial, sans-serif';
+    ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+    ctx.lineWidth = 7;
+    ctx.strokeText(p2.comboCount + ' HITS', VIEW_WIDTH - 56, 182);
+    ctx.fillText(p2.comboCount + ' HITS', VIEW_WIDTH - 56, 182);
+    ctx.font = 'italic bold 19px Arial, sans-serif';
     ctx.fillStyle = '#ffffff';
-    ctx.fillText('COMBO', VIEW_WIDTH - 58, 234);
+    ctx.fillText('COMBO', VIEW_WIDTH - 58, 206);
   }
 
   // Big centre callout: COMBO / COUNTER / PERFECT PARRY / GUARD BREAK / K.O.

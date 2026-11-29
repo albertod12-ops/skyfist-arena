@@ -99,17 +99,22 @@ function drawParallaxSkyline(ctx, stage, frame) {
     }
     ctx.globalAlpha = 0.35;
   } else if (stage.id === 'shrine') {
-    ctx.fillStyle = '#2f6b3a';
+    ctx.fillStyle = '#2fae5f';
     for (let i = 0; i < 16; i++) {
       const x = i * 86 - parallax;
       const sway = Math.sin(frame * 0.02 + i) * 6;
       ctx.fillRect(x + sway, 120, 10, GROUND_Y - 120);
+      // Bamboo segment rings.
+      ctx.fillStyle = '#57d977';
+      for (let ny = 170; ny < GROUND_Y - 40; ny += 70) ctx.fillRect(x + sway - 2, ny, 14, 5);
+      ctx.fillStyle = '#3ecf6e';
       ctx.beginPath();
       ctx.moveTo(x + sway - 22, 150 + (i % 3) * 60);
       ctx.lineTo(x + sway + 32, 140 + (i % 3) * 60);
       ctx.lineTo(x + sway + 10, 175 + (i % 3) * 60);
       ctx.closePath();
       ctx.fill();
+      ctx.fillStyle = '#2fae5f';
     }
   } else {
     ctx.fillStyle = '#1a0d08';
@@ -153,50 +158,117 @@ function drawStageMidground(ctx, stage, frame) {
       ctx.fillStyle = '#ffe45e';
       ctx.fillRect(x + sway - 3, 212, 6, 66);
     }
-    ctx.fillStyle = '#4a1f2b';
-    ctx.fillRect(60, 300, 130, 18);
-    ctx.fillRect(80, 318, 16, 180);
-    ctx.fillRect(154, 318, 16, 180);
+    // Vermilion torii with an authentically curved kasagi top beam.
+    ctx.fillStyle = '#c0392b';
+    ctx.beginPath();
+    ctx.moveTo(52, 306);
+    ctx.quadraticCurveTo(125, 284, 198, 306);
+    ctx.lineTo(198, 322);
+    ctx.quadraticCurveTo(125, 300, 52, 322);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#8e2f24';
+    ctx.fillRect(62, 330, 126, 12);
+    ctx.fillStyle = '#c0392b';
+    ctx.fillRect(78, 342, 16, 160);
+    ctx.fillRect(156, 342, 16, 160);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillRect(118, 330, 14, 26);
+    // Floating golden dust motes.
+    ctx.fillStyle = 'rgba(255, 230, 150, 0.7)';
+    for (let i = 0; i < 16; i++) {
+      const px = (i * 211 + frame * 0.5) % 1300;
+      const py = 120 + ((i * 97 + frame * 0.3) % 380);
+      ctx.beginPath(); ctx.arc(px, py, 2.5, 0, Math.PI * 2); ctx.fill();
+    }
   } else if (stage.id === 'arcade') {
-    // Blinking neon signs and arcade cabinets along the back wall.
-    const signs = ['FIGHT', 'VS', '2P', 'COMBO', 'SKYFIST'];
-    signs.forEach((text, i) => {
-      const x = 90 + i * 240;
-      const on = Math.sin(frame * 0.06 + i * 2.1) > -0.4;
-      ctx.font = 'bold 34px Arial, sans-serif';
+    // Small tidy marquee signs (no big background words) + arcade
+    // cabinets drawn with perspective, glowing CRT screens and joysticks.
+    const signs = [
+      { text: 'ARCADE', x: 150, color: '#00f0ff' },
+      { text: 'HIGH SCORE', x: 640, color: '#ff2e88' },
+      { text: '2P', x: 1130, color: '#ffe45e' },
+    ];
+    for (const s of signs) {
+      const on = Math.sin(frame * 0.06 + s.x * 0.01) > -0.5;
+      ctx.font = 'bold 22px Arial, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = on ? (i % 2 === 0 ? '#00f0ff' : '#ff2e88') : '#3a2a5e';
+      ctx.fillStyle = on ? s.color : '#3a2a5e';
       ctx.shadowColor = ctx.fillStyle;
-      ctx.shadowBlur = on ? 18 : 0;
-      ctx.fillText(text, x, 340 + (i % 2) * 36);
+      ctx.shadowBlur = on ? 12 : 0;
+      ctx.fillText(s.text, s.x, 252);
       ctx.shadowBlur = 0;
-    });
+      ctx.strokeStyle = on ? s.color : 'rgba(255,255,255,0.25)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(s.x - 78, 222, 156, 44);
+    }
     for (let i = 0; i < 5; i++) {
       const x = 150 + i * 230;
+      // Cabinet body with perspective: wider at the base.
       ctx.fillStyle = '#1d1445';
-      ctx.fillRect(x, 380, 130, 150);
-      ctx.fillStyle = i % 2 === 0 ? '#00f0ff' : '#ffd23f';
-      ctx.fillRect(x + 14, 400, 102, 62);
+      ctx.beginPath();
+      ctx.moveTo(x, 396); ctx.lineTo(x + 130, 396); ctx.lineTo(x + 142, 540); ctx.lineTo(x - 12, 540);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(0,240,255,0.5)'; ctx.lineWidth = 2; ctx.stroke();
+      // Marquee strip.
+      ctx.fillStyle = i % 2 === 0 ? '#00f0ff' : '#ff2e88';
+      ctx.fillRect(x + 8, 404, 114, 22);
+      // CRT screen with gradient + scanlines.
+      const sg = ctx.createLinearGradient(x + 14, 436, x + 116, 498);
+      sg.addColorStop(0, i % 2 === 0 ? '#0affef' : '#ffd23f');
+      sg.addColorStop(1, '#12083b');
+      ctx.fillStyle = sg;
+      ctx.fillRect(x + 14, 436, 102, 62);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      for (let sy = 440; sy < 498; sy += 6) ctx.fillRect(x + 14, sy, 102, 2);
+      // Control panel: joystick + buttons.
+      ctx.fillStyle = '#2c1e63';
+      ctx.fillRect(x + 2, 508, 126, 26);
       ctx.fillStyle = '#ff2e88';
-      ctx.beginPath(); ctx.arc(x + 40, 500, 12, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(x + 85, 500, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + 38, 521, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffe45e';
+      ctx.beginPath(); ctx.arc(x + 84, 521, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + 106, 521, 9, 0, Math.PI * 2); ctx.fill();
     }
   } else if (stage.id === 'shrine') {
-    // Stone shrine gate, drifting petals, koi pond glint.
-    ctx.fillStyle = '#8a5a3b';
-    ctx.fillRect(520, 260, 240, 22);
-    ctx.fillRect(545, 282, 20, 220);
-    ctx.fillRect(715, 282, 20, 220);
-    ctx.fillStyle = '#a06a45';
-    ctx.fillRect(500, 238, 280, 20);
+    // Diagonal god rays from the sun.
+    ctx.save();
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = '#fffbe0';
+    for (let i = 0; i < 4; i++) {
+      const rx = 700 + i * 140;
+      ctx.beginPath();
+      ctx.moveTo(rx, 0); ctx.lineTo(rx + 90, 0); ctx.lineTo(rx - 120, 600); ctx.lineTo(rx - 210, 600);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+    // Vermilion torii gate with a curved top beam.
+    ctx.fillStyle = '#c0392b';
+    ctx.beginPath();
+    ctx.moveTo(500, 258);
+    ctx.quadraticCurveTo(640, 236, 780, 258);
+    ctx.lineTo(780, 274);
+    ctx.quadraticCurveTo(640, 252, 500, 274);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#8e2f24';
+    ctx.fillRect(512, 282, 256, 12);
+    ctx.fillStyle = '#c0392b';
+    ctx.fillRect(545, 294, 20, 208);
+    ctx.fillRect(715, 294, 20, 208);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillRect(630, 282, 20, 30);
     for (let i = 0; i < 14; i++) {
       const px = (i * 173 + frame * (0.6 + (i % 3) * 0.3)) % 1300;
       const py = 60 + ((i * 97 + frame * 0.4) % 420);
       ctx.fillStyle = 'rgba(255, 93, 143, 0.85)';
       ctx.beginPath(); ctx.ellipse(px, py, 7, 5, Math.sin(frame * 0.05 + i), 0, Math.PI * 2); ctx.fill();
     }
+    // Koi pond with a reflection glint.
     ctx.fillStyle = 'rgba(126, 240, 255, 0.5)';
     ctx.beginPath(); ctx.ellipse(1050, 560, 130, 26, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fillRect(980, 556, 90, 3);
+    ctx.fillRect(1010, 566, 70, 3);
   } else {
     // Foundry: pipes, gears, rising embers and a lava channel.
     ctx.fillStyle = '#160b06';
@@ -232,6 +304,13 @@ function drawStageFloor(ctx, stage, frame) {
   // Floor boards / tiles / reflections, per stage.
   ctx.fillStyle = 'rgba(0,0,0,0.16)';
   for (let x = 0; x < VIEW_WIDTH; x += 160) ctx.fillRect(x, GROUND_Y + 8, 3, VIEW_HEIGHT - GROUND_Y - 8);
+  if (stage.id === 'rooftop') {
+    // Wooden dojo floor: horizontal planks with warm light.
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    for (let y = GROUND_Y + 22; y < VIEW_HEIGHT; y += 26) ctx.fillRect(0, y, VIEW_WIDTH, 2);
+    ctx.fillStyle = 'rgba(255,210,120,0.10)';
+    for (let x = 0; x < VIEW_WIDTH; x += 200) ctx.fillRect(x + 100, GROUND_Y + 8, 90, VIEW_HEIGHT - GROUND_Y - 8);
+  }
   if (stage.id === 'arcade') {
     ctx.fillStyle = 'rgba(0,240,255,0.14)';
     for (let x = 40; x < VIEW_WIDTH; x += 120) ctx.fillRect(x, GROUND_Y + 30, 60, 8);
