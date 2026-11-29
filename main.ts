@@ -35,6 +35,8 @@ function handInSkyfistArena(): void {
   const shotsDir = join(repoRoot, 'screenshots');
   if (!existsSync(gameDir)) throw new Error('SKYFIST ARENA: game/ not found in repository');
   if (!existsSync(shotsDir)) throw new Error('SKYFIST ARENA: screenshots/ not found in repository');
+  const shots = readdirSync(shotsDir).filter((f) => !f.startsWith('.'));
+  if (shots.length === 0) throw new Error('SKYFIST ARENA: screenshots/ is empty — the judge needs 3-4 shots');
   clearOutputContents(outDir);
   copyTree(gameDir, join(outDir, 'game'));
   copyTree(shotsDir, join(outDir, 'screenshots'));
@@ -46,6 +48,7 @@ function handInSkyfistArena(): void {
     game_path_max_bytes: 1000,
   });
   writeFileSync(join(outDir, 'dossier.json'), dossier);
+  console.log(`SKYFIST ARENA: wrote dossier.json (${Buffer.byteLength(dossier)} bytes) from ${shots.length} screenshot(s)`);
 }
 
 handInSkyfistArena();
