@@ -1,8 +1,4 @@
 // SKYFIST ARENA — audio.js
-// Offline Web Audio API sound, start to finish: procedural SFX (light hit,
-// heavy hit, whiff, block clank, parry chime, super flash, KO impact) plus
-// an energetic chiptune-style fighting BGM loop, with a mute toggle.
-// No audio files, no network — every sound is synthesized in code.
 
 export function createAudioEngine() {
   return {
@@ -95,7 +91,6 @@ export function playRoundStart(audio) { playTone(audio, 440, 0.12, 'square', 0.3
 export function playSelectMove(audio) { playTone(audio, 700, 0.05, 'square', 0.2, 900); }
 export function playSelectConfirm(audio) { playTone(audio, 523, 0.1, 'square', 0.3); setTimeout(() => playTone(audio, 784, 0.16, 'square', 0.3), 100); }
 
-// 16-step chiptune loop: driving bass plus a bright lead, 132 BPM.
 const BASS_LINE = [55, 0, 55, 0, 65.4, 0, 55, 0, 49, 0, 49, 0, 58.3, 0, 73.4, 0];
 const LEAD_LINE = [220, 261.6, 329.6, 261.6, 220, 0, 196, 246.9, 220, 261.6, 329.6, 392, 329.6, 261.6, 246.9, 220];
 

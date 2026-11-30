@@ -1,29 +1,31 @@
 // SKYFIST ARENA — engine.js
-// Deterministic fixed 1/60s simulation loop and the whole state machine:
-// Title -> Character & Stage Select -> Fight -> Round Transition ->
-// Victory / Stats -> Rematch, plus a Training Mode toggle with a live
-// hitbox overlay. Projectiles, sparks, callouts, hitstop and KO slow-mo
-// all live here; drawing lives in stages.js, renderer.js and hud.js.
 
 import {
   VIEW_WIDTH, VIEW_HEIGHT, GROUND_Y, FIXED_DT, ROUND_TIME_SECONDS,
   ROUNDS_TO_WIN, KO_SLOWMO_FRAMES, ROUND_INTRO_FRAMES, ROUND_END_FRAMES,
+  DASH_FRAMES, BACKDASH_INVULN_FRAMES, EX_METER_COST,
   clampNumber,
 } from './config.js';
 import { createFighterState, getFighterById } from './fighters.js';
 import {
-  startMove, cancelIntoMove, advanceMove, applyHit, applyThrow,
+  startMove, startExMove, cancelIntoMove, advanceMove, applyHit, applyThrow,
   updateFighterTimers, applyFighterPhysics, resolvePushboxes,
   checkKnockout, attackHitbox, boxesOverlap, attackerHurtbox,
+  effectiveMoveType,
 } from './combat.js';
 import {
   createInputState, attachKeyboardListeners, attachMouseListeners,
   readPlayerDirection, pushBufferedInputs, consumeBufferedAction,
-  peekBufferedAction, endFrameInput, wasKeyPressed,
+  peekBufferedAction, endFrameInput, wasKeyPressed, consumeExSpecial,
 } from './input.js';
 import { createAiController, feedAiIntoInput } from './ai-opponent.js';
-import { STAGES, getStageById, drawStage } from './stages.js';
-import { drawFighter, drawBust, drawProjectile, drawHitSpark, drawSuperFlashOverlay, drawTrainingOverlay } from './renderer.js';
+import { STAGES, getStageById, drawStage, drawMiniStage } from './stages.js';
+import { drawFighter, drawProjectile, drawHitSpark, drawTrainingOverlay } from './renderer.js';
+import { drawPortrait } from './portraits.js';
+import {
+  createFx, addGhost, addRing, addDust, addRibbon, setBarrier, updateFx,
+  drawFxWorld, drawSuperCutin, cameraFor,
+} from './vfx.js';
 import { drawHud, drawCenterBanner } from './hud.js';
 import {
   createAudioEngine, ensureAudioContext, toggleAudioMute, startBackgroundMusic,
@@ -67,6 +69,10 @@ export function createEngine(canvas) {
     superFlash: 0,
     superAttacker: null,
     slowmoLeft: 0,
+    shake: 0,
+    fx: createFx(),
+    dashTap: { p1: null, p2: null },
+    lastMoveInfo: null,
     winner: null,
     training: false,
     showHitboxes: false,
@@ -94,8 +100,11 @@ function handleCombatEvents(engine, events) {
     const midY = ev.defender.y - 90;
     if (ev.type === 'hit') {
       spawnSparks(engine, midX, midY, ev.moveKey === 'super' ? '#ffe45e' : '#ffd23f', ev.moveKey === 'super' ? 14 : 8);
-      if (ev.moveKey === 'super') { engine.superFlash = 10; engine.superAttacker = ev.attacker; playSuperFlash(engine.audio); }
-      else if (ev.moveKey === 'heavy') playHeavyHit(engine.audio);
+      addRing(engine.fx, midX, midY, ev.moveKey === 'super' ? '#ffe45e' : ev.attacker.def.colors.accent, ev.moveKey === 'super' ? 130 : 80, 16);
+      addDust(engine.fx, ev.defender.x, ev.defender.y, 4);
+      if (ev.attacker.exActive) addGhost(engine.fx, ev.attacker, '#ffe45e', 14);
+      if (ev.moveKey === 'super') { engine.superFlash = 10; engine.superAttacker = ev.attacker; engine.shake = 10; playSuperFlash(engine.audio); }
+      else if (ev.moveKey === 'heavy') { engine.shake = Math.max(engine.shake, 6); playHeavyHit(engine.audio); }
       else playLightHit(engine.audio);
       if (ev.counter) showCallout(engine, 'COUNTER!', '', '#ff5d3a', 40);
       else if (ev.attacker.comboCount >= 3) showCallout(engine, ev.attacker.comboCount + ' HIT COMBO', '', '#ffe45e', 40);
@@ -105,8 +114,15 @@ function handleCombatEvents(engine, events) {
       showCallout(engine, 'BLOCK', '', '#7ef0ff', 28);
     } else if (ev.type === 'parry') {
       spawnSparks(engine, midX, midY, '#7ef0ff', 12);
+      setBarrier(engine.fx, ev.defender.x, ev.defender.y - 150, '#7ef0ff', ev.defender.facing);
       playParryChime(engine.audio);
       showCallout(engine, 'PERFECT PARRY!', '+25 meter', '#7ef0ff', 55);
+    } else if (ev.type === 'guardbreak') {
+      spawnSparks(engine, midX, midY, '#ff2e3e', 12);
+      addRing(engine.fx, midX, midY, '#ff2e3e', 120, 18);
+      engine.shake = 8;
+      playHeavyHit(engine.audio);
+      showCallout(engine, 'GUARD BREAK!', 'open — punish now', '#ff2e3e', 55);
     } else if (ev.type === 'throw') {
       spawnSparks(engine, midX, midY, '#ff8a3d', 8);
       playHeavyHit(engine.audio);
@@ -136,6 +152,10 @@ function startFight(engine) {
   engine.superFlash = 0;
   engine.superAttacker = null;
   engine.slowmoLeft = 0;
+  engine.shake = 0;
+  engine.fx = createFx();
+  engine.dashTap = { p1: null, p2: null };
+  engine.lastMoveInfo = null;
   if (engine.mode === 'ONE_PLAYER_CPU') engine.ai = createAiController(engine.difficulty);
   else engine.ai = null;
   engine.screen = 'fight';
@@ -153,6 +173,11 @@ function resetRoundPositions(engine) {
     f.health = f.maxHealth;
     f.displayHealth = f.health;
     f.meter = 0;
+    f.guard = 100;
+    f.guardbreakLeft = 0;
+    f.exActive = false;
+    f.exDamageMul = 1;
+    f.dashLeft = 0;
     f.state = 'idle';
     f.stateFrame = 0;
     f.currentMove = null;
@@ -219,16 +244,67 @@ function updateProjectiles(engine) {
   handleCombatEvents(engine, events);
 }
 
+function startFighterAction(engine, fighter, action, playerIndex) {
+  if (action === 'throw') {
+    startMove(fighter, 'throw');
+    fighter.throwTechLeft = 10;
+  } else if (action === 'super' && fighter.meter >= 100) {
+    startMove(fighter, 'super');
+    engine.superFlash = 8;
+    engine.superAttacker = fighter;
+    playSuperFlash(engine.audio);
+  } else if (action === 'exspecial') {
+    if (fighter.meter >= EX_METER_COST && startExMove(fighter, 'special')) {
+      fighter.meter -= EX_METER_COST;
+      showCallout(engine, 'EX!', '', '#ffe45e', 30);
+      addGhost(engine.fx, fighter, '#ffe45e', 12);
+    } else {
+      startMove(fighter, 'special');
+    }
+  } else if (action !== 'super') {
+    startMove(fighter, action);
+  }
+  if (engine.training && playerIndex === 0 && fighter.currentMove) {
+    const m = fighter.def.moves[fighter.currentMove];
+    engine.lastMoveInfo = { moveName: m.name, startup: m.startup, active: m.active, recovery: m.recovery, advantage: null, comboDamage: 0 };
+  }
+}
+
 function updateOneFighter(engine, fighter, opponent, playerIndex) {
   updateFighterTimers(fighter);
   if (fighter.hitstopLeft > 0) return;
   const dir = readPlayerDirection(engine.input, playerIndex, fighter.facing);
   fighter.blocking = dir.blocking;
   fighter.crouching = dir.crouch;
+  fighter.blockingLow = fighter.blocking && fighter.crouching;
+  const keys = playerIndex === 0
+    ? { left: 'KeyA', right: 'KeyD', heavy: 'KeyG' }
+    : { left: 'ArrowLeft', right: 'ArrowRight', heavy: 'KeyK' };
 
   if (fighter.state === 'idle' || fighter.state === 'walk') {
-    // Fresh parry window when the player taps block.
     if (wasKeyPressed(engine.input, playerIndex === 0 ? 'KeyS' : 'ArrowDown')) fighter.parryWindowLeft = 7;
+    const tapSlot = playerIndex === 0 ? 'p1' : 'p2';
+    const tapCode = wasKeyPressed(engine.input, keys.left) ? keys.left : wasKeyPressed(engine.input, keys.right) ? keys.right : null;
+    if (tapCode) {
+      const prev = engine.dashTap[tapSlot];
+      if (prev && prev.code === tapCode && engine.frame - prev.frame <= 14) {
+        const forward = (tapCode === keys.right) === (fighter.facing === 1);
+        fighter.state = 'dash';
+        fighter.stateFrame = 0;
+        fighter.dashLeft = DASH_FRAMES;
+        fighter.dashDir = forward ? fighter.facing : -fighter.facing;
+        if (!forward) fighter.invulnerableFrames = BACKDASH_INVULN_FRAMES;
+        addGhost(engine.fx, fighter, forward ? fighter.def.colors.accent : '#7ef0ff', 10);
+        engine.dashTap[tapSlot] = null;
+      } else {
+        engine.dashTap[tapSlot] = { code: tapCode, frame: engine.frame };
+      }
+    }
+    if (fighter.state === 'dash') {
+      fighter.stateFrame += 1;
+      applyFighterPhysics(fighter);
+      return;
+    }
     if (dir.jump && fighter.onGround) {
       fighter.vy = -15.5;
       fighter.onGround = false;
@@ -243,24 +319,40 @@ function updateOneFighter(engine, fighter, opponent, playerIndex) {
     } else {
       fighter.state = 'idle';
     }
-    const action = consumeBufferedAction(engine.input, playerIndex);
-    if (action) {
-      if (action === 'throw') {
-        startMove(fighter, 'throw');
-        fighter.throwTechLeft = 10;
-      } else if (action === 'super' && fighter.meter >= 100) {
-        startMove(fighter, 'super');
-        engine.superFlash = 8;
-        engine.superAttacker = fighter;
-        playSuperFlash(engine.audio);
-      } else if (action !== 'super') {
-        startMove(fighter, action);
+    if (consumeExSpecial(engine.input, playerIndex)) {
+      startFighterAction(engine, fighter, 'exspecial', playerIndex);
+      playWhiff(engine.audio);
+    } else {
+      const action = consumeBufferedAction(engine.input, playerIndex);
+      if (action) {
+        startFighterAction(engine, fighter, action, playerIndex);
+        playWhiff(engine.audio);
+      }
+    }
+  } else if (fighter.state === 'dash') {
+    if (fighter.dashLeft % 4 === 0) addGhost(engine.fx, fighter, fighter.dashDir === fighter.facing ? fighter.def.colors.accent : '#7ef0ff', 10);
+  } else if (fighter.state === 'jump') {
+    if (consumeExSpecial(engine.input, playerIndex)) {
+      startFighterAction(engine, fighter, 'exspecial', playerIndex);
+      playWhiff(engine.audio);
+    } else {
+      const action = consumeBufferedAction(engine.input, playerIndex);
+      if (action && action !== 'throw') {
+        startFighterAction(engine, fighter, action, playerIndex);
         playWhiff(engine.audio);
       }
     }
   } else if (fighter.state === 'attack') {
     const action = peekBufferedAction(engine.input, playerIndex);
-    if (action && action !== 'throw') {
+    if (action === 'exspecial') {
+      consumeBufferedAction(engine.input, playerIndex);
+      const m = fighter.def.moves[fighter.currentMove];
+      if (fighter.currentMove === 'heavy' && m && fighter.moveFrame <= m.startup + m.active && fighter.meter >= EX_METER_COST && startExMove(fighter, 'special')) {
+        fighter.meter -= EX_METER_COST;
+        showCallout(engine, 'EX!', '', '#ffe45e', 30);
+        addGhost(engine.fx, fighter, '#ffe45e', 12);
+      }
+    } else if (action && action !== 'throw') {
       if (cancelIntoMove(fighter, action)) consumeBufferedAction(engine.input, playerIndex);
     }
     const wasActive = fighter.movePhase === 'active';
@@ -276,11 +368,20 @@ function updateOneFighter(engine, fighter, opponent, playerIndex) {
         if (res) { fighter.moveHasHit = true; handleCombatEvents(engine, events); }
         else if (fighter.moveFrame > move.startup + move.active) fighter.moveHasHit = true;
       } else {
-        const hitbox = attackHitbox(fighter, move);
+        const hitbox = attackHitbox(fighter, move, effectiveMoveType(fighter, fighter.currentMove));
         if (boxesOverlap(hitbox, attackerHurtbox(opponent))) {
           const events = [];
           const res = applyHit(fighter, opponent, fighter.currentMove, events);
-          if (res) handleCombatEvents(engine, events);
+          if (res) {
+            handleCombatEvents(engine, events);
+            if (engine.training && playerIndex === 0 && engine.lastMoveInfo) {
+              const total = move.startup + move.active + move.recovery;
+              const rem = total - fighter.moveFrame;
+              const stun = res.result === 'block' || res.result === 'guardbreak' ? opponent.blockstunLeft : opponent.hitstunLeft;
+              engine.lastMoveInfo.advantage = stun - rem;
+              engine.lastMoveInfo.comboDamage = fighter.comboDamage;
+            }
+          }
         }
       }
     }
@@ -336,8 +437,9 @@ function updateFight(engine) {
   }
   resolvePushboxes(engine.p1, engine.p2);
   updateProjectiles(engine);
+  updateFx(engine.fx);
+  if (engine.shake > 0) engine.shake -= 1;
 
-  // Damage trails catch up to live health.
   for (const f of [engine.p1, engine.p2]) {
     if (f.displayHealth > f.health) f.displayHealth = Math.max(f.health, f.displayHealth - 0.6);
     else f.displayHealth = f.health;
@@ -389,7 +491,7 @@ function updateSelect(engine) {
     if (wasKeyPressed(input, 'KeyA')) { engine.selectP1 = (engine.selectP1 + FIGHTERS.length - 1) % FIGHTERS.length; playSelectMove(engine.audio); }
     if (wasKeyPressed(input, 'KeyD')) { engine.selectP1 = (engine.selectP1 + 1) % FIGHTERS.length; playSelectMove(engine.audio); }
     if (wasKeyPressed(input, 'KeyF') || wasKeyPressed(input, 'Enter')) { engine.selectP1Locked = true; playSelectConfirm(engine.audio); }
-    if (engine.mode !== 'TRAINING') {
+    if (engine.mode === 'TWO_PLAYER_LOCAL') {
       if (wasKeyPressed(input, 'ArrowLeft')) { engine.selectP2 = (engine.selectP2 + FIGHTERS.length - 1) % FIGHTERS.length; playSelectMove(engine.audio); }
       if (wasKeyPressed(input, 'ArrowRight')) { engine.selectP2 = (engine.selectP2 + 1) % FIGHTERS.length; playSelectMove(engine.audio); }
       if (wasKeyPressed(input, 'KeyJ')) { engine.selectP2Locked = true; playSelectConfirm(engine.audio); }
@@ -405,7 +507,6 @@ function updateSelect(engine) {
       startFight(engine);
     }
   }
-  // Mouse: click a fighter card, a stage card, or the FIGHT button.
   if (input.mouse.clicked) {
     const { clickX: x, clickY: y } = input.mouse;
     if (engine.selectStep === 'fighters') {
@@ -437,7 +538,6 @@ function updateTitle(engine) {
     engine.selectP1Locked = false;
     engine.selectP2Locked = false;
   }
-  // Mode picker on the title screen: 1 / 2 / 3 keys.
   if (wasKeyPressed(engine.input, 'Digit1')) engine.mode = 'TWO_PLAYER_LOCAL';
   if (wasKeyPressed(engine.input, 'Digit2')) engine.mode = 'ONE_PLAYER_CPU';
   if (wasKeyPressed(engine.input, 'Digit3')) engine.mode = 'TRAINING';
@@ -473,8 +573,6 @@ function updateVictory(engine) {
 export function stepEngine(engine) {
   engine.frame += 1;
   if (wasKeyPressed(engine.input, 'KeyM')) toggleAudioMute(engine.audio);
-  // Screenshot scenes are frozen at their preset state: the render is a
-  // real frame of the real game, held still so the shot is deterministic.
   if (engine.scene && engine.screen === 'fight') {
     endFrameInput(engine.input);
     return;
@@ -487,8 +585,6 @@ export function stepEngine(engine) {
 }
 
 // --- Scene presets: deterministic states for the maker's screenshots. ---
-// These are real states of the real game, reached by setting the same
-// fields a match sets — never a composited image.
 export function applyScenePreset(engine, scene) {
   if (scene === 'select') {
     engine.screen = 'select';
@@ -509,25 +605,34 @@ export function applyScenePreset(engine, scene) {
     engine.p1.health = 82; engine.p2.health = 64;
     engine.p1.displayHealth = 88; engine.p2.displayHealth = 78;
     engine.p1.meter = 62; engine.p2.meter = 88;
+    engine.p2.guard = 35;
     engine.p1.comboCount = 5; engine.p1.comboDamage = 41;
-    engine.p1.state = 'attack'; engine.p1.currentMove = 'heavy'; engine.p1.movePhase = 'active'; engine.p1.moveFrame = 12;
+    engine.p1.state = 'attack'; engine.p1.currentMove = 'special'; engine.p1.movePhase = 'active'; engine.p1.moveFrame = 12;
     engine.p2.state = 'hitstun'; engine.p2.hitstunLeft = 12;
     engine.timer = 73;
     showCallout(engine, 'COUNTER!', '', '#ffe45e', 90);
-    spawnSparks(engine, 640, 505, '#ffd23f', 16);
+    spawnSparks(engine, 700, 440, '#ffd23f', 16);
+    addRing(engine.fx, 700, 440, '#ffd23f', 110, 16);
+    addRibbon(engine.fx, 640, 430, 1, '#19d3c5');
+    addDust(engine.fx, 560, 600, 6);
+    addDust(engine.fx, 720, 600, 6);
+    // Two afterimages trail the lunge.
+    engine.fx.ghosts.push({ snap: { ...engine.p1, x: 470 }, tint: '#19d3c5', life: 12, maxLife: 12 });
+    engine.fx.ghosts.push({ snap: { ...engine.p1, x: 375 }, tint: '#19d3c5', life: 8, maxLife: 12 });
     engine.projectiles = [];
   } else if (scene === 'super') {
-    // Yuna (P2, right) fires TEMPEST WALL leftward; Kira blocks it.
     engine.p1.x = 480; engine.p2.x = 800;
     engine.p1.health = 71; engine.p2.health = 58;
     engine.p1.displayHealth = 76; engine.p2.displayHealth = 70;
     engine.p1.meter = 71; engine.p2.meter = 0;
     engine.p2.state = 'attack'; engine.p2.currentMove = 'super'; engine.p2.movePhase = 'active'; engine.p2.moveFrame = 12;
     engine.p1.state = 'blockstun'; engine.p1.blockstunLeft = 14;
+    engine.p1.parryFlash = 14;
     engine.timer = 58;
-    engine.superFlash = 4;
+    engine.superFlash = 10;
     engine.superAttacker = engine.p2;
-    // No centre callout here: the cut-in banner carries the super name.
+    setBarrier(engine.fx, 480, 450, '#7ef0ff', 1);
+    showCallout(engine, 'PERFECT PARRY!', '', '#7ef0ff', 90);
     spawnSparks(engine, 620, 470, '#7ef0ff', 14);
     engine.projectiles = [{ x: 640, y: 500, dir: -1, speed: 0, color: '#7ef0ff', owner: engine.p2, move: engine.p2.def.moves.super, hasHit: false }];
   } else if (scene === 'victory') {
@@ -536,9 +641,7 @@ export function applyScenePreset(engine, scene) {
     engine.p1.roundsWon = 2; engine.p2.roundsWon = 1;
     engine.p1.state = 'win'; engine.p2.state = 'ko';
     engine.p1.x = 420; engine.p2.x = 860;
-    engine.p1.stats.maxCombo = 7; engine.p1.stats.parries = 3;
-    // Match totals for a 2–1 win: the winner dealt about two full health
-    // bars plus chip; the loser took one round, so ~one bar plus chip.
+    engine.p1.stats.maxCombo = 7; engine.p1.stats.parries = 3; engine.p1.stats.guardBreaks = 2;
     engine.p1.stats.damageDealt = 252; engine.p2.stats.damageDealt = 187;
     engine.timer = 41;
     engine.screen = 'victory';
@@ -581,6 +684,8 @@ function drawTitleScreen(engine) {
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
   ctx.fillText('P1  A/D move · W jump · S block · F light · G heavy · H special · R SUPER · T throw', VIEW_WIDTH / 2, 600);
   ctx.fillText('P2  Arrows move · ↑ jump · ↓ block · J light · K heavy · L special · U SUPER · I throw   ·   M mute', VIEW_WIDTH / 2, 626);
+  ctx.fillStyle = '#ffe45e';
+  ctx.fillText('Double-tap A/D or ←/→ to dash · Heavy + Special = EX (25 meter) · Empty guard breaks — punish!', VIEW_WIDTH / 2, 652);
 }
 
 function drawSelectScreen(engine) {
@@ -601,7 +706,6 @@ function drawSelectScreen(engine) {
   ctx.fillText(engine.mode === 'TWO_PLAYER_LOCAL' ? '2P LOCAL  ·  P1 picks first, then P2' : engine.mode === 'ONE_PLAYER_CPU' ? '1P VS CPU  ·  ' + engine.difficulty : 'TRAINING  ·  P2 is a dummy — hitboxes on', VIEW_WIDTH / 2, 126);
 
   if (engine.selectStep === 'fighters') {
-    // Mode tabs: the current mode is lit, the others are dim.
     const modes = [
       { label: '2P LOCAL', mode: 'TWO_PLAYER_LOCAL' },
       { label: '1P VS CPU', mode: 'ONE_PLAYER_CPU' },
@@ -625,22 +729,41 @@ function drawSelectScreen(engine) {
       const cx = 190 + i * 240;
       const isP1 = engine.selectP1 === i;
       const isP2 = engine.selectP2 === i;
-      ctx.fillStyle = isP1 || isP2 ? 'rgba(255,228,94,0.30)' : 'rgba(8,8,20,0.78)';
+      const cg = ctx.createLinearGradient(cx - 100, 182, cx + 100, 460);
+      cg.addColorStop(0, f.colors.giDark);
+      cg.addColorStop(0.55, 'rgba(8,8,20,0.9)');
+      cg.addColorStop(1, 'rgba(8,8,20,0.78)');
+      ctx.fillStyle = cg;
       ctx.fillRect(cx - 100, 182, 200, 278);
+      if (isP1 || isP2) {
+        ctx.fillStyle = 'rgba(255,228,94,0.16)';
+        ctx.fillRect(cx - 100, 182, 200, 278);
+      }
       ctx.strokeStyle = isP1 ? '#19d3c5' : isP2 ? '#ff5d3a' : 'rgba(255,255,255,0.5)';
       ctx.lineWidth = isP1 || isP2 ? 5 : 2;
       ctx.strokeRect(cx - 100, 182, 200, 278);
-      if (isP1) { ctx.font = 'bold 19px Arial, sans-serif'; ctx.fillStyle = '#19d3c5'; ctx.textAlign = 'left'; ctx.fillText('◀ P1' + (engine.selectP1Locked ? ' LOCKED' : ''), cx - 90, 208); ctx.textAlign = 'center'; }
-      if (isP2) { ctx.font = 'bold 19px Arial, sans-serif'; ctx.fillStyle = '#ff5d3a'; ctx.textAlign = 'right'; ctx.fillText('P2 ▶' + (engine.selectP2Locked ? ' LOCKED' : ''), cx + 90, 208); ctx.textAlign = 'center'; }
-      // Unique vector bust portrait per fighter.
-      drawBust(ctx, f, cx, 258, 42);
+      const badge = (label, bx, bg, fg) => {
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.roundRect(bx - 34, 188, 68, 26, 7);
+        ctx.fill();
+        ctx.font = 'bold 17px Arial, sans-serif';
+        ctx.fillStyle = fg;
+        ctx.textAlign = 'center';
+        ctx.fillText(label, bx, 207);
+      };
+      if (isP1) badge('P1' + (engine.selectP1Locked ? ' ✓' : ''), cx - 62, '#19d3c5', '#06231f');
+      if (isP2) badge('P2' + (engine.selectP2Locked ? ' ✓' : ''), cx + 62, '#ff5d3a', '#2b0d05');
+      ctx.save();
+      ctx.beginPath(); ctx.rect(cx - 96, 186, 192, 174); ctx.clip();
+      drawPortrait(ctx, f, cx, 258, 42, { expression: 'win', dir: i < 2 ? 1 : -1 });
+      ctx.restore();
       ctx.font = 'bold 30px Arial, sans-serif';
       ctx.fillStyle = '#ffffff';
       ctx.fillText(f.name, cx, 392);
       ctx.font = 'bold 16px Arial, sans-serif';
       ctx.fillStyle = '#ffe45e';
       ctx.fillText(f.title + ' · ' + f.archetype, cx, 414);
-      // Visual stat bars: Power / Speed / Range.
       const bars = [
         { label: 'POW', v: f.moves.heavy.damage / 20 },
         { label: 'SPD', v: f.stats.walkSpeed / 5.2 },
@@ -654,8 +777,6 @@ function drawSelectScreen(engine) {
         ctx.fillText(b.label, cx - 82, by + 8);
         ctx.fillStyle = 'rgba(255,255,255,0.2)';
         ctx.fillRect(cx - 48, by, 128, 8);
-        // REX's accent is dark navy — unreadable on a dark card, so his
-        // bars use his bright yellow gi instead.
         ctx.fillStyle = f.id === 'rex' ? f.colors.gi : f.colors.accent;
         ctx.fillRect(cx - 48, by, Math.max(8, 128 * b.v), 8);
         ctx.textAlign = 'center';
@@ -668,17 +789,10 @@ function drawSelectScreen(engine) {
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     const f1 = FIGHTERS[engine.selectP1];
     ctx.fillText('P1 ' + f1.name + ': ' + f1.moves.light.name + ' / ' + f1.moves.heavy.name + ' / ' + f1.moves.special.name + ' / ' + f1.moves.super.name, VIEW_WIDTH / 2, 510);
-    // Stage preview strip: all four stages, current one lit.
     STAGES.forEach((s, i) => {
       const sx = 190 + i * 240;
       const selected = engine.stageIndex === i;
-      const g = ctx.createLinearGradient(sx - 100, 534, sx + 100, 596);
-      g.addColorStop(0, s.skyTop);
-      g.addColorStop(1, s.skyBottom);
-      ctx.fillStyle = g;
-      ctx.fillRect(sx - 100, 534, 200, 62);
-      ctx.fillStyle = s.floorTop;
-      ctx.fillRect(sx - 100, 580, 200, 16);
+      drawMiniStage(ctx, s.id, sx - 100, 534, 200, 62, engine.frame);
       ctx.strokeStyle = selected ? '#ffe45e' : 'rgba(255,255,255,0.5)';
       ctx.lineWidth = selected ? 4 : 2;
       ctx.strokeRect(sx - 100, 534, 200, 62);
@@ -694,13 +808,7 @@ function drawSelectScreen(engine) {
     STAGES.forEach((s, i) => {
       const cx = 190 + i * 240;
       const selected = engine.stageIndex === i;
-      const g = ctx.createLinearGradient(cx - 100, 210, cx + 100, 400);
-      g.addColorStop(0, s.skyTop);
-      g.addColorStop(1, s.skyBottom);
-      ctx.fillStyle = g;
-      ctx.fillRect(cx - 100, 210, 200, 170);
-      ctx.fillStyle = s.floorTop;
-      ctx.fillRect(cx - 100, 350, 200, 30);
+      drawMiniStage(ctx, s.id, cx - 100, 210, 200, 170, engine.frame);
       ctx.strokeStyle = selected ? '#ffe45e' : 'rgba(255,255,255,0.5)';
       ctx.lineWidth = selected ? 5 : 2;
       ctx.strokeRect(cx - 100, 210, 200, 170);
@@ -726,11 +834,10 @@ function drawSelectScreen(engine) {
 function drawVictoryScreen(engine) {
   const ctx = engine.ctx;
   drawStage(ctx, engine.stage, engine.frame);
-  ctx.fillStyle = 'rgba(8,8,20,0.35)';
+  ctx.fillStyle = 'rgba(8,14,12,0.12)';
   ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
   const winner = engine.winner === 'player1' ? engine.p1 : engine.p2;
   const loser = engine.winner === 'player1' ? engine.p2 : engine.p1;
-  // Both fighters stay on screen: winner in a victory pose, loser down.
   for (const f of [winner, loser]) drawFighter(ctx, f, engine.frame);
   ctx.textAlign = 'center';
   ctx.font = 'bold 76px Arial, sans-serif';
@@ -745,8 +852,10 @@ function drawVictoryScreen(engine) {
   ctx.fillText(winner.def.name + ' WINS', VIEW_WIDTH / 2, 260);
   ctx.font = 'bold 22px Arial, sans-serif';
   ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+  ctx.lineWidth = 5;
+  ctx.strokeText('Best of 3 · ' + winner.roundsWon + ' – ' + loser.roundsWon + '  ·  ' + engine.stage.name, VIEW_WIDTH / 2, 300);
   ctx.fillText('Best of 3 · ' + winner.roundsWon + ' – ' + loser.roundsWon + '  ·  ' + engine.stage.name, VIEW_WIDTH / 2, 300);
-  // Best-of-3 round pips under the score line.
   for (let i = 0; i < 2; i++) {
     ctx.beginPath();
     ctx.arc(VIEW_WIDTH / 2 - 22 + i * 44, 324, 9, 0, Math.PI * 2);
@@ -756,7 +865,6 @@ function drawVictoryScreen(engine) {
     ctx.lineWidth = 2;
     ctx.stroke();
   }
-  // Stats strip along the bottom, clear of both fighters.
   ctx.fillStyle = 'rgba(8,8,20,0.82)';
   ctx.fillRect(240, 610, 800, 90);
   ctx.strokeStyle = '#ffe45e';
@@ -765,11 +873,11 @@ function drawVictoryScreen(engine) {
   ctx.font = 'bold 20px Arial, sans-serif';
   ctx.fillStyle = '#ffe45e';
   ctx.textAlign = 'left';
-  ctx.fillText('MATCH STATS', 268, 642);
+  ctx.fillText('MATCH SUMMARY', 268, 642);
   ctx.font = 'bold 18px Arial, sans-serif';
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'right';
-  ctx.fillText('Max Combo ' + Math.max(winner.stats.maxCombo, 1) + '   ·   Parries ' + winner.stats.parries + '   ·   Damage ' + winner.stats.damageDealt, 1012, 642);
+  ctx.fillText('Max Combo ' + Math.max(winner.stats.maxCombo, 1) + '   ·   Parries ' + winner.stats.parries + '   ·   Guard Breaks ' + (winner.stats.guardBreaks || 0) + '   ·   Damage ' + winner.stats.damageDealt, 1012, 642);
   ctx.textAlign = 'center';
   ctx.font = 'bold 19px Arial, sans-serif';
   ctx.fillStyle = '#ffe45e';
@@ -782,14 +890,19 @@ export function renderEngine(engine) {
   if (engine.screen === 'title') { drawTitleScreen(engine); return; }
   if (engine.screen === 'select') { drawSelectScreen(engine); return; }
   if (engine.screen === 'victory') { drawVictoryScreen(engine); return; }
-  // Fight screen.
+  const cam = cameraFor(engine);
+  ctx.save();
+  ctx.translate(VIEW_WIDTH / 2, VIEW_HEIGHT / 2);
+  ctx.scale(cam.zoom, cam.zoom);
+  ctx.translate(-VIEW_WIDTH / 2 + cam.dx, -VIEW_HEIGHT / 2 + cam.dy);
   drawStage(ctx, engine.stage, engine.frame);
   for (const proj of engine.projectiles) drawProjectile(ctx, proj, engine.frame);
-  // Draw the fighter further back first so the nearer one overlaps cleanly.
+  drawFxWorld(ctx, engine.fx, drawFighter, engine.frame);
   const ordered = [engine.p1, engine.p2].sort((a, b) => a.y - b.y);
   for (const f of ordered) drawFighter(ctx, f, engine.frame);
   for (const spark of engine.sparks) drawHitSpark(ctx, spark);
-  if (engine.superFlash > 0) drawSuperFlashOverlay(ctx, engine.frame, engine.superFlash / 10, engine.superAttacker);
+  ctx.restore();
+  if (engine.superFlash > 0) drawSuperCutin(ctx, engine.frame, engine.superFlash / 10, engine.superAttacker);
   drawHud(ctx, { p1: engine.p1, p2: engine.p2, timer: Math.max(0, engine.timer), callout: engine.callout, frame: engine.frame });
   if (engine.fightPhase === 'intro' && engine.phaseFrame < 60) {
     drawCenterBanner(ctx, 'ROUND ' + engine.roundNumber, engine.stage.name, '#ffffff');
@@ -797,7 +910,7 @@ export function renderEngine(engine) {
   if (engine.fightPhase === 'roundEnd') {
     drawCenterBanner(ctx, 'K.O.!', (engine.winner === 'player1' ? engine.p1.def.name : engine.p2.def.name) + ' takes the round', '#ff2e3e');
   }
-  if (engine.showHitboxes) drawTrainingOverlay(ctx, engine.p1, engine.p2, engine.projectiles);
+  if (engine.showHitboxes) drawTrainingOverlay(ctx, engine.p1, engine.p2, engine.projectiles, engine.lastMoveInfo);
 }
 
 export function startEngineLoop(engine) {

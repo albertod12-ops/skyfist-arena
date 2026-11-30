@@ -1,9 +1,4 @@
 // SKYFIST ARENA — fighters.js
-// Four original fighters. Each one is an archetype with its own silhouette,
-// palette, walk speed, health, and a full frame-data table: every normal,
-// special, Super Art and throw lists startup / active / recovery / damage /
-// hitstun / blockstun, so the matchup is something you can actually learn.
-// No names, art or moves are copied from any commercial game.
 
 export const FIGHTERS = [
   {
@@ -18,7 +13,7 @@ export const FIGHTERS = [
     stats: { walkSpeed: 4.1, jumpVelocity: -15.5, maxHealth: 100, weight: 1.0 },
     moves: {
       light:   { name: 'Sky Jab',      startup: 5,  active: 3, recovery: 7,  damage: 5,  range: 62,  hitstun: 11, blockstun: 8,  knockback: 2, type: 'mid' },
-      heavy:   { name: 'Rising Knee',  startup: 11, active: 4, recovery: 14, damage: 11, range: 74,  hitstun: 17, blockstun: 12, knockback: 5, type: 'mid' },
+      heavy:   { name: 'Rising Knee',  startup: 11, active: 4, recovery: 14, damage: 11, range: 74,  hitstun: 17, blockstun: 12, knockback: 5, type: 'mid', launches: true },
       special: { name: 'Cyclone Kick', startup: 13, active: 6, recovery: 16, damage: 13, range: 92,  hitstun: 19, blockstun: 13, knockback: 7, type: 'mid', lunges: 150 },
       super:   { name: 'SKYFALL BLADES', startup: 9, active: 14, recovery: 24, damage: 34, range: 120, hitstun: 26, blockstun: 18, knockback: 10, type: 'mid' },
       throw:   { name: 'Cloud Toss',   startup: 4,  active: 2, recovery: 18, damage: 12, range: 78,  hitstun: 20, blockstun: 0,  knockback: 9, type: 'grab' },
@@ -113,6 +108,8 @@ export function createFighterState(fighterId, side) {
     health: def.stats.maxHealth,
     maxHealth: def.stats.maxHealth,
     meter: 0,
+    guard: 100,
+    guardbreakLeft: 0,
     state: 'idle',
     stateFrame: 0,
     currentMove: null,
@@ -121,6 +118,10 @@ export function createFighterState(fighterId, side) {
     moveHasHit: false,
     blocking: false,
     blockingLow: false,
+    exActive: false,
+    exDamageMul: 1,
+    dashLeft: 0,
+    dashDir: 0,
     hitstunLeft: 0,
     blockstunLeft: 0,
     crouching: false,
@@ -134,6 +135,6 @@ export function createFighterState(fighterId, side) {
     attackLunge: 0,
     invulnerableFrames: 0,
     throwTechLeft: 0,
-    stats: { damageDealt: 0, maxCombo: 0, parries: 0, throwsLanded: 0, blocks: 0 },
+    stats: { damageDealt: 0, maxCombo: 0, parries: 0, throwsLanded: 0, blocks: 0, guardBreaks: 0 },
   };
 }

@@ -1,9 +1,4 @@
 // SKYFIST ARENA — input.js
-// Responsive simultaneous two-player keyboard input: one shared key map,
-// an 8-frame input buffer per player so a press a few frames early still
-// comes out, and direction shortcuts so holding toward / away reads as
-// walk and block without extra keys. No mouse is needed to fight; the
-// mouse only drives menus and the character select.
 
 import { INPUT_BUFFER_FRAMES, PLAYER_ONE_KEYS, PLAYER_TWO_KEYS } from './config.js';
 
@@ -66,7 +61,6 @@ export function readPlayerDirection(input, playerIndex, facing) {
   let walk = 0;
   if (left && !right) walk = -1;
   if (right && !left) walk = 1;
-  // Holding away from the opponent blocks; holding toward walks in.
   const blocking = blockHeld ? (facing === 1 ? 'left' : 'right') : null;
   const awayHeld = (facing === 1 && left) || (facing === -1 && right);
   return { walk, jump, blockHeld, blocking: awayHeld ? (facing === 1 ? 'left' : 'right') : blocking, crouch: blockHeld };
@@ -81,12 +75,21 @@ export function pushBufferedInputs(input, frame) {
     ['throw', PLAYER_ONE_KEYS.throw, PLAYER_TWO_KEYS.throw],
   ];
   for (const [action, p1, p2] of actions) {
-    if (input.pressedThisFrame.has(p1)) input.bufferP1.push({ action, frame });
-    if (input.pressedThisFrame.has(p2)) input.bufferP2.push({ action, frame });
+    if (input.pressedThisFrame.has(p1)) input.bufferP1.push({ action: action === 'special' && input.keysDown.has(PLAYER_ONE_KEYS.heavy) ? 'exspecial' : action, frame });
+    if (input.pressedThisFrame.has(p2)) input.bufferP2.push({ action: action === 'special' && input.keysDown.has(PLAYER_TWO_KEYS.heavy) ? 'exspecial' : action, frame });
   }
   const cutoff = frame - INPUT_BUFFER_FRAMES;
-  input.bufferP1 = input.bufferP1.filter((b) => b.frame > cutoff);
-  input.bufferP2 = input.bufferP2.filter((b) => b.frame > cutoff);
+  const keep = (b) => b.frame > cutoff || (b.action === 'exspecial' && b.frame > frame - 20);
+  input.bufferP1 = input.bufferP1.filter(keep);
+  input.bufferP2 = input.bufferP2.filter(keep);
+}
+
+export function consumeExSpecial(input, playerIndex) {
+  const buf = playerIndex === 0 ? input.bufferP1 : input.bufferP2;
+  const idx = buf.findIndex((b) => b.action === 'exspecial');
+  if (idx < 0) return false;
+  buf.splice(0, idx + 1);
+  return true;
 }
 
 export function consumeBufferedAction(input, playerIndex) {

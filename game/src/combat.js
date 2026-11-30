@@ -1,31 +1,40 @@
 // SKYFIST ARENA — combat.js
-// Everything that makes a hit a hit: AABB hitbox / hurtbox / pushbox
-// resolution, high / low blocking, guard crush, Perfect Parry (Just Guard),
-// throws and throw-techs, Normal -> Special -> Super cancels, combo damage
-// scaling, hitstop and KO slow-motion. Pure simulation: no drawing here.
 
 import {
   ARENA_LEFT, ARENA_RIGHT, GROUND_Y, PUSHBOX_HALF_WIDTH,
   CHIP_DAMAGE_RATIO, PARRY_WINDOW_FRAMES, PARRY_METER_REWARD,
   THROW_RANGE, COMBO_SCALING_PER_HIT, COMBO_SCALING_FLOOR,
   HITSTOP_LIGHT_FRAMES, HITSTOP_HEAVY_FRAMES, HITSTOP_SUPER_FRAMES,
+  GUARD_MAX, GUARD_BREAK_FRAMES, EX_DAMAGE_MUL, DASH_SPEED,
   clampNumber,
 } from './config.js';
 
 export function attackerHurtbox(f) {
-  return { x: f.x - 30, y: f.y - 132, w: 60, h: 132 };
+  if (f.crouching || f.state === 'guardbreak') return { x: f.x - 42, y: f.y - 196, w: 84, h: 196 };
+  return { x: f.x - 42, y: f.y - 262, w: 84, h: 262 };
 }
 
-export function attackHitbox(attacker, move) {
+export function attackHitbox(attacker, move, effType) {
   const dir = attacker.facing;
+  const type = effType || move.type;
   const reach = move.range;
   const width = move.type === 'projectile' ? 26 : reach;
+  const y = type === 'low' ? attacker.y - 95 : type === 'overhead' ? attacker.y - 262 : attacker.y - 225;
+  const h = type === 'low' ? 95 : type === 'overhead' ? 55 : 100;
   return {
     x: dir === 1 ? attacker.x + 10 : attacker.x - 10 - width,
-    y: attacker.y - 108,
+    y,
     w: width,
-    h: 76,
+    h,
   };
+}
+
+export function effectiveMoveType(attacker, moveKey) {
+  const move = attacker.def.moves[moveKey];
+  if (!move) return 'mid';
+  if (!attacker.onGround && move.type === 'mid') return 'overhead';
+  if (attacker.crouching && (moveKey === 'light' || moveKey === 'heavy') && move.type === 'mid') return 'low';
+  return move.type;
 }
 
 export function boxesOverlap(a, b) {
@@ -42,12 +51,14 @@ export function resolvePushboxes(a, b) {
   b.x = clampNumber(b.x, ARENA_LEFT + PUSHBOX_HALF_WIDTH, ARENA_RIGHT - PUSHBOX_HALF_WIDTH);
 }
 
-export function isBlocking(defender, attacker) {
+export function isBlocking(defender, attacker, moveType) {
   if (!defender.blocking || defender.state === 'hitstun' || defender.state === 'ko') return false;
-  // Blocking means holding away from the attacker.
   const holdingAway = (attacker.x > defender.x && defender.blocking === 'left')
     || (attacker.x < defender.x && defender.blocking === 'right');
-  return holdingAway;
+  if (!holdingAway) return false;
+  if (moveType === 'low') return !!defender.blockingLow;
+  if (moveType === 'overhead') return !defender.crouching;
+  return true;
 }
 
 export function tryPerfectParry(defender, nowFrame) {
@@ -75,13 +86,20 @@ export function startMove(fighter, moveKey) {
   return true;
 }
 
+export function startExMove(fighter, moveKey) {
+  if (moveKey !== 'special') return false;
+  if (!startMove(fighter, moveKey)) return false;
+  fighter.exActive = true;
+  fighter.exDamageMul = EX_DAMAGE_MUL;
+  return true;
+}
+
 export function canCancelInto(fighter, nextKey) {
   if (fighter.state !== 'attack' || !fighter.currentMove) return false;
   const order = { light: 0, heavy: 1, special: 2, super: 3 };
   const current = order[fighter.currentMove];
   const next = order[nextKey];
   if (current === undefined || next === undefined) return false;
-  // Normal -> Special -> Super, only while the current move is connecting.
   return next > current && fighter.moveHasHit && fighter.movePhase !== 'recovery';
 }
 
@@ -93,7 +111,7 @@ export function cancelIntoMove(fighter, nextKey) {
 export function advanceMove(fighter) {
   if (fighter.state !== 'attack' || !fighter.currentMove) return;
   const move = fighter.def.moves[fighter.currentMove];
-  fighter.moveFrame += 1;
+  fighter.moveFrame += fighter.exActive && fighter.movePhase === 'startup' ? 2 : 1;
   const total = move.startup + move.active + move.recovery;
   if (fighter.moveFrame <= move.startup) fighter.movePhase = 'startup';
   else if (fighter.moveFrame <= move.startup + move.active) fighter.movePhase = 'active';
@@ -101,7 +119,9 @@ export function advanceMove(fighter) {
   if (fighter.moveFrame >= total) {
     fighter.currentMove = null;
     fighter.movePhase = null;
-    fighter.state = 'idle';
+    fighter.exActive = false;
+    fighter.exDamageMul = 1;
+    fighter.state = fighter.onGround ? 'idle' : 'jump';
     fighter.stateFrame = 0;
   }
 }
@@ -115,11 +135,13 @@ export function applyHit(attacker, defender, moveKey, events) {
   const move = attacker.def.moves[moveKey];
   if (!move || attacker.moveHasHit) return null;
   if (move.type === 'grab') return applyThrow(attacker, defender, moveKey, events);
-  const hitbox = attackHitbox(attacker, move);
+  if (defender.invulnerableFrames > 0) return null;
+  const effType = effectiveMoveType(attacker, moveKey);
+  const hitbox = attackHitbox(attacker, move, effType);
   if (!boxesOverlap(hitbox, attackerHurtbox(defender))) return null;
   attacker.moveHasHit = true;
 
-  const blocked = isBlocking(defender, attacker);
+  const blocked = isBlocking(defender, attacker, effType);
   const parried = blocked && tryPerfectParry(defender, 0);
 
   if (parried) {
@@ -135,6 +157,17 @@ export function applyHit(attacker, defender, moveKey, events) {
   if (blocked) {
     const chip = Math.max(1, Math.round(move.damage * CHIP_DAMAGE_RATIO));
     defender.health = Math.max(0, defender.health - chip);
+    defender.guard = Math.max(0, (defender.guard ?? GUARD_MAX) - Math.round(move.damage * 1.2));
+    if (defender.guard <= 0) {
+      defender.state = 'guardbreak';
+      defender.stateFrame = 0;
+      defender.guardbreakLeft = GUARD_BREAK_FRAMES;
+      defender.guard = 0;
+      attacker.stats.guardBreaks = (attacker.stats.guardBreaks || 0) + 1;
+      events.push({ type: 'guardbreak', attacker, defender, damage: chip });
+      attacker.hitstopLeft = HITSTOP_HEAVY_FRAMES;
+      return { result: 'guardbreak', damage: chip };
+    }
     defender.state = 'blockstun';
     defender.stateFrame = 0;
     defender.blockstunLeft = move.blockstun;
@@ -148,7 +181,7 @@ export function applyHit(attacker, defender, moveKey, events) {
   }
 
   const counter = defender.state === 'attack' && defender.movePhase === 'startup';
-  const damage = comboScaledDamage(attacker, move.damage) * (counter ? 1.2 : 1);
+  const damage = comboScaledDamage(attacker, move.damage) * (counter ? 1.2 : 1) * (attacker.exDamageMul || 1);
   const dealt = Math.round(damage);
   defender.health = Math.max(0, defender.health - dealt);
   defender.state = 'hitstun';
@@ -156,6 +189,7 @@ export function applyHit(attacker, defender, moveKey, events) {
   defender.hitstunLeft = move.hitstun + (counter ? 4 : 0);
   defender.vx = attacker.facing * move.knockback * defender.def.stats.weight;
   if (move.launches) defender.vy = -9;
+  if (!defender.onGround) defender.vy = Math.min(defender.vy - 3, -3);
   attacker.comboCount += 1;
   attacker.comboDamage += dealt;
   attacker.stats.damageDealt += dealt;
@@ -209,10 +243,25 @@ export function updateFighterTimers(f) {
     f.blockstunLeft -= 1;
     if (f.blockstunLeft <= 0) { f.state = 'idle'; f.stateFrame = 0; }
   }
+  if (f.state === 'guardbreak') {
+    f.guardbreakLeft -= 1;
+    if (f.guardbreakLeft <= 0) { f.state = 'idle'; f.stateFrame = 0; f.guard = GUARD_MAX; }
+  }
+  if (f.state === 'dash') {
+    f.dashLeft -= 1;
+    if (f.dashLeft <= 0) { f.state = 'idle'; f.stateFrame = 0; }
+  }
+  if (!f.blocking && f.state !== 'guardbreak' && f.guard < GUARD_MAX) f.guard = Math.min(GUARD_MAX, f.guard + 0.6);
+  if (f.state !== 'attack') { f.exActive = false; f.exDamageMul = 1; }
   if (f.state === 'idle' && f.comboCount > 0 && f.comboDamage === 0) f.comboCount = 0;
 }
 
 export function applyFighterPhysics(f) {
+  if (f.state === 'dash') {
+    f.x += f.dashDir * DASH_SPEED;
+    f.x = clampNumber(f.x, ARENA_LEFT + 30, ARENA_RIGHT - 30);
+    return;
+  }
   if (!f.onGround) {
     f.vy += 0.85;
     f.y += f.vy;
